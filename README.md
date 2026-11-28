@@ -1,13 +1,11 @@
-[README.md](https://github.com/user-attachments/files/35555138/README.md)
 # GeoBack · IP 归位
 
 > Google「送中」拉回与保养的一键脚本。
-> 基于 [alexliyu7352/google_ip](https://github.com/alexliyu7352/google_ip)（ip-reanchor）。
 
 VPS 的 IP 被 Google 判定到中国（俗称「送中」）后，YouTube Premium、Google 搜索等服务会按中国地区处理。
 GeoBack 在服务器上自动部署 ip-reanchor：用 IP 实际所在地区的语言、坐标和当地热搜词，持续产生「本地用户」的访问，让 Google 的地区判定慢慢回到正确的地方。拉回来以后，它会自动转为低频保养，防止再被送中。
 
-💬 交流群：<https://t.me/Impart_Chat>
+交流群：<https://t.me/Impart_Chat>
 
 ---
 
@@ -158,9 +156,3 @@ cd /root/google_ip && ~/.local/bin/uv run python reanchor.py regions
 
 **以前手动加过 `reanchor.py run` 的定时任务？**
 重新运行安装就行，旧任务会被自动识别并替换，不会重复运行。
-
-## 致谢与许可
-
-- 拉回逻辑来自 [alexliyu7352/google_ip](https://github.com/alexliyu7352/google_ip)（ip-reanchor）。安装时 GeoBack 从上游仓库下载这个程序，没有修改它的逻辑，只把中文地图搜索词改成了繁体。
-- 上游的区域数据和种子词库来自 [hotyue/IP-Sentinel](https://github.com/hotyue/IP-Sentinel)（AGPL-3.0）。
-- 交流群：<https://t.me/Impart_Chat>
