@@ -2,7 +2,6 @@
 # =============================================================================
 #  GeoBack · IP 归位 —— Google「送中」拉回与保养（基于 ip-reanchor）
 #  GeoBack: https://github.com/Kyoma1013/GeoBack
-#  上游项目: https://github.com/alexliyu7352/google_ip
 #  交流群: https://t.me/Impart_Chat
 #
 #  一键安装:
