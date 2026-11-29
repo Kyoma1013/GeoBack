@@ -2,16 +2,22 @@
 # =============================================================================
 #  GeoBack · IP 归位 —— Google「送中」拉回与保养（基于 ip-reanchor）
 #  GeoBack: https://github.com/Kyoma1013/GeoBack
+#  上游项目: https://github.com/alexliyu7352/google_ip
 #  交流群: https://t.me/Impart_Chat
 #
 #  一键安装:
 #    bash <(curl -fsSL https://raw.githubusercontent.com/Kyoma1013/GeoBack/main/geoback.sh)
 #
-#  用法:
-#    bash geoback.sh                 # 一键安装：体检 v4/v6，按结果自动分配模式
-#    bash geoback.sh install [选项]
-#    bash geoback.sh status          # 看定时任务、模式、最近体检结果和日志
-#    bash geoback.sh uninstall       # 删除定时任务（加 --purge 连程序和数据一起删）
+#  用法（安装后可用全局命令 gb 或 geoback）:
+#    gb          未安装时直接安装；已安装时打开菜单
+#    gb -n       查看状态（模式、体检记录、日志）
+#    gb -p       立即体检 IPv4 / IPv6
+#    gb -r       立即在后台跑一轮全量养护
+#    gb -l       实时查看日志（Ctrl+C 退出）
+#    gb -s       暂停 / 恢复定时任务
+#    gb -i       重新安装（重新体检、可换城市）
+#    gb -v       更新 GeoBack 和上游代码（保留数据）
+#    gb -u       卸载（删除定时任务；加 --purge 连程序和数据一起删）
 #
 #  两种模式，每个协议族独立，完全按体检结果双向自动切换（不看天数）:
 #    治疗  每 20 分钟全量一轮（每轮末尾体检）
@@ -29,13 +35,18 @@
 #    -y, --yes        不询问，全部默认确认
 #    --purge          配合 uninstall：同时删除程序目录和 ~/.ip-reanchor 数据
 #
-#  安装后本脚本会复制到 <安装目录>/geoback.sh，以后用它查看状态即可。
+#  安装后本脚本会复制到 <安装目录>/geoback.sh，并创建全局命令 gb、geoback 指向它。
 #
 #  主要面向: Debian 12 (bookworm) / Debian 13 (trixie)
 #  也兼容:   Ubuntu / CentOS 7+ / Rocky / Alma（需 root）
 # =============================================================================
 
 set -o pipefail
+
+VERSION="v1.0.0"
+VERSION_DATE="2026.11.29"
+NEWS="1. 全局快捷命令 gb，已安装时打开菜单; 2. 治疗/保养两种模式按体检结果双向自动切换，不看天数; 3. IPv4/IPv6 独立体检、独立养护; 4. 新增立即体检、立即养护、暂停/恢复、实时日志。"
+PAUSE_TAG="#GB_PAUSED# "
 
 REPO_TARBALL="https://github.com/alexliyu7352/google_ip/archive/refs/heads/main.tar.gz"
 INSTALL_DIR="/root/google_ip"
@@ -105,7 +116,15 @@ usage() {
 parse_args() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            install|status|uninstall) CMD="$1" ;;
+            install|status|uninstall|menu) CMD="$1" ;;
+            -i)         CMD=install ;;
+            -n)         CMD=status ;;
+            -p|probe)   CMD=probe ;;
+            -r|run)     CMD=runnow ;;
+            -l|log|logs) CMD=logs ;;
+            -s|pause)   CMD=toggle ;;
+            -u)         CMD=uninstall ;;
+            -v|update)  CMD=install; DO_UPDATE=1 ;;
             --region)   REGION_OVERRIDE="${2:-}"; shift ;;
             --region=*) REGION_OVERRIDE="${1#*=}" ;;
             --family)   FAMILY_OVERRIDE="${2:-}"; shift ;;
@@ -409,6 +428,23 @@ install_self() {
         cp -f "$0" "$dst" || die "无法复制脚本到 $dst"
     fi
     chmod +x "$dst"
+    link_commands "$dst"
+}
+
+# 全局命令 gb / geoback：任何目录下都能用。已被别的程序占用的名字不覆盖
+link_commands() {
+    local dst="$1" name
+    for name in geoback gb; do
+        local p="/usr/local/bin/$name"
+        if [ -e "$p" ] && ! [ -L "$p" ]; then
+            warn "$p 已被其他程序占用，跳过（可用 bash $dst）"; continue
+        fi
+        if [ -L "$p" ] && ! [ "$(readlink -f "$p")" = "$(readlink -f "$dst")" ] \
+           && ! readlink "$p" | grep -q 'geoback'; then
+            warn "$p 指向其他程序，跳过"; continue
+        fi
+        ln -sf "$dst" "$p" 2>/dev/null || warn "没能创建 $p"
+    done
 }
 
 trial_run() { # $1=fam
@@ -469,7 +505,8 @@ cmd_install() {
     write_cron "${fams[@]}"
 
     step "完成"
-    info "约 30 分钟后查看运行情况：  bash $INSTALL_DIR/geoback.sh status"
+    info "约 30 分钟后查看运行情况：  ${c_bld}gb -n${c_rst}    打开菜单：  ${c_bld}gb${c_rst}"
+    info "（gb 等同于 bash $INSTALL_DIR/geoback.sh，任何目录下都能用）"
     info "定时任务不要删：拉回后也要靠保养维持，停掉可能慢慢滑回 CN。"
     info "有问题或想交流效果：交流群 $CHAT_URL"
     if [ ${#treated[@]} -gt 0 ]; then
@@ -497,11 +534,14 @@ tick_log() { # $1=fam $2=msg
 cmd_tick() {
     local fam="$1"; shift
     case "$fam" in 4|6) ;; *) echo "tick: 协议族必须是 4 或 6" >&2; exit 2 ;; esac
-    local dir uv
-    dir=$(cd "$(dirname "$0")" && pwd) || exit 1
-    if [ -x "$HOME/.local/bin/uv" ]; then uv="$HOME/.local/bin/uv"
-    else uv=$(command -v uv) || { tick_log "$fam" "找不到 uv，跳过"; exit 1; }; fi
+    local dir
+    dir=$(dirname "$(readlink -f "$0")") || exit 1   # 经 gb / geoback 软链调用时也能找到安装目录
     cd "$dir" || exit 1
+    # 直接用 venv 里的 python，不经过 uv run：少一个常驻进程，启动也更快
+    local -a PY
+    if [ -x "$dir/.venv/bin/python" ]; then PY=("$dir/.venv/bin/python")
+    elif [ -x "$HOME/.local/bin/uv" ]; then PY=("$HOME/.local/bin/uv" run python)
+    else tick_log "$fam" "找不到 .venv/bin/python 和 uv，跳过"; exit 1; fi
     mkdir -p "$STATE_DIR"
 
     local st="$STATE_DIR/geoback_maint_v$fam" mode last streak now
@@ -525,7 +565,7 @@ cmd_tick() {
 
     # ---- 治疗：每次唤醒都全量一轮（--no-maintain 关掉 reanchor 自带的按天数降频）
     if [ "$mode" = treat ]; then
-        exec "$uv" run python reanchor.py run "$@" --ip-version "$fam" --no-maintain
+        exec "${PY[@]}" reanchor.py run "$@" --ip-version "$fam" --no-maintain
     fi
 
     # ---- 保养：每 MAINT_FULL_H 小时全量一轮，其间每 MAINT_LIGHT_H 小时轻量一轮，其余唤醒直接跳过
@@ -536,13 +576,180 @@ cmd_tick() {
     if (( now - lf >= MAINT_FULL_H * 3600 )); then
         echo "$now $now" > "$st"
         tick_log "$fam" "保养：全量一轮（每 ${MAINT_FULL_H} 小时）"
-        exec "$uv" run python reanchor.py run "$@" --ip-version "$fam" --no-maintain
+        exec "${PY[@]}" reanchor.py run "$@" --ip-version "$fam" --no-maintain
     elif (( now - ll >= MAINT_LIGHT_H * 3600 )); then
         echo "$lf $now" > "$st"
         tick_log "$fam" "保养：轻量一轮（2 个动作 + 体检，每 ${MAINT_LIGHT_H} 小时）"
-        exec "$uv" run python reanchor.py run "$@" --ip-version "$fam" --actions 2 --no-maintain
+        exec "${PY[@]}" reanchor.py run "$@" --ip-version "$fam" --actions 2 --no-maintain
     fi
     exit 0
+}
+
+# ----------------------------------------------------------------------------- 菜单与快捷命令
+is_installed()   { [ -f "$INSTALL_DIR/reanchor.py" ] && [ -f "$INSTALL_DIR/geoback.sh" ]; }
+need_installed() {
+    [ -f "$INSTALL_DIR/reanchor.py" ] && [ -x "$INSTALL_DIR/.venv/bin/python" ] \
+        || die "还没安装，先运行：gb -i（或 bash geoback.sh）"
+}
+
+# 从定时任务行里取出某协议族的区域参数（暂停中的行也能取）
+cron_args() { # $1=fam
+    crontab -l 2>/dev/null | grep -E "geoback\.sh tick $1 " | head -n 1 \
+        | sed -E "s/.*geoback\.sh tick $1 (.*) >\/dev\/null.*/\1/"
+}
+
+cron_paused() { crontab -l 2>/dev/null | grep -q "^${PAUSE_TAG}.*geoback\.sh tick"; }
+cron_active() { crontab -l 2>/dev/null | grep -v "^${PAUSE_TAG}" | grep -q 'geoback\.sh tick'; }
+
+# 正在运行的 reanchor 进程：输出 "个数 内存MB"
+proc_usage() {
+    command -v pgrep >/dev/null 2>&1 || { echo "? ?"; return; }
+    local pids kb=0 p n=0
+    pids=$(pgrep -f 'reanchor\.py (run|probe)')
+    for p in $pids; do
+        n=$((n + 1)); kb=$((kb + $(ps -o rss= -p "$p" 2>/dev/null || echo 0)))
+    done
+    echo "$n $((kb / 1024))"
+}
+
+cmd_probe_now() {
+    need_installed
+    local f args out v any=0
+    for f in 4 6; do
+        args=$(cron_args "$f"); [ -n "$args" ] || continue
+        any=1
+        info "IPv$f 体检中..."
+        # shellcheck disable=SC2086
+        out=$(cd "$INSTALL_DIR" && ./.venv/bin/python reanchor.py probe $args --ip-version "$f" 2>&1)
+        v=$(parse_verdict <<<"$out"); [ -n "$v" ] || v=PROBE_FAIL
+        show_verdict "$f" "$v" "$out"
+    done
+    if [ "$any" = 1 ]; then info "结果已记入体检历史，下次定时唤醒会据此自动切换模式"
+    else warn "没有找到 GeoBack 定时任务，先安装：gb -i"; fi
+}
+
+cmd_runnow() {
+    need_installed
+    local f args started=0
+    for f in 4 6; do
+        args=$(cron_args "$f"); [ -n "$args" ] || continue
+        if command -v pgrep >/dev/null 2>&1 && pgrep -f "reanchor\.py run .*--ip-version $f" >/dev/null; then
+            warn "IPv$f 已有一轮在运行，跳过"; continue
+        fi
+        # shellcheck disable=SC2086
+        (cd "$INSTALL_DIR" && nohup ./.venv/bin/python reanchor.py run $args --ip-version "$f" --no-maintain \
+            >/dev/null 2>&1 &)
+        ok "IPv$f 已在后台开始一轮全量养护（先随机等 0–3 分钟，整轮约 5–12 分钟）"
+        started=1
+    done
+    if [ "$started" = 1 ]; then info "实时查看：gb -l"
+    else warn "没有可运行的任务（未安装或都在运行中）"; fi
+}
+
+cmd_logs() {
+    [ -f "$STATE_DIR/reanchor.log" ] || die "还没有日志：$STATE_DIR/reanchor.log"
+    info "实时日志（Ctrl+C 退出）"
+    tail -n 30 -f "$STATE_DIR/reanchor.log"
+}
+
+cmd_toggle() {
+    need_root
+    local cur
+    cur=$(crontab -l 2>/dev/null)
+    if cron_paused; then
+        sed "s/^${PAUSE_TAG}//" <<<"$cur" | crontab - && ok "已恢复定时任务"
+    elif grep -q 'geoback\.sh tick' <<<"$cur"; then
+        confirm "暂停后不再养护（正在跑的这一轮会跑完），确认暂停？" || exit 0
+        sed -E "/geoback\.sh tick/ s/^/${PAUSE_TAG}/" <<<"$cur" | crontab - && ok "已暂停，恢复用：gb -s"
+    else
+        warn "没有 GeoBack 定时任务，先安装：gb -i"
+    fi
+}
+
+ip_geo() { # $1=ip → "国家  组织"
+    local j c o
+    j=$(curl -s --max-time 4 "https://ipinfo.io/$1/json" 2>/dev/null)
+    c=$(sed -n 's/.*"country": *"\([^"]*\)".*/\1/p' <<<"$j" | head -n 1)
+    o=$(sed -n 's/.*"org": *"\([^"]*\)".*/\1/p' <<<"$j" | head -n 1)
+    echo "${c:-?}  ${o}"
+}
+
+fam_brief() { # $1=fam
+    if ! crontab -l 2>/dev/null | grep -q "geoback\.sh tick $1 "; then echo "未养护"; return; fi
+    local last streak
+    read -r last streak < <(probe_tail "$1")
+    if [ "$(get_mode "$1")" = treat ]; then
+        echo "${c_red}治疗中${c_rst}  最近体检: $last  连续 OK $streak/$RECOVER_OK"
+    else
+        echo "${c_grn}保养中${c_rst}  最近体检: $last"
+    fi
+}
+
+cmd_menu() {
+    local hr os virt v4 v6 n mb task choice
+    hr="======================================================================"
+    os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")
+    virt=$(systemd-detect-virt 2>/dev/null || echo unknown)
+    v4=$(curl -4 -s --max-time 4 https://api.ip.sb/ip 2>/dev/null | tr -d '[:space:]')
+    [[ "$v4" =~ ^[0-9.]+$ ]] || v4=""
+    v6=$(curl -6 -s --max-time 4 https://api.ip.sb/ip 2>/dev/null | tr -d '[:space:]')
+    [[ "$v6" == *:* && "$v6" =~ ^[0-9a-fA-F:]+$ ]] || v6=""
+    read -r n mb < <(proc_usage)
+    if cron_paused; then task="${c_ylw}已暂停${c_rst}"
+    elif cron_active; then task="${c_grn}运行中${c_rst}"
+    else task="${c_red}未安装${c_rst}"; fi
+
+    printf '%s%s%s\n\n' "$c_cyn" "$hr" "$c_rst"
+    printf ' %sGeoBack · IP 归位%s —— Google「送中」拉回与保养\n' "$c_bld" "$c_rst"
+    printf ' 脚本版本: %s (%s)\n' "$VERSION" "$VERSION_DATE"
+    printf ' 功能新增: %s\n' "$NEWS"
+    printf ' 项目: https://github.com/Kyoma1013/GeoBack    交流群: %s\n' "$CHAT_URL"
+    printf ' 系统信息:\n'
+    printf '\t当前操作系统: %s\n' "$os"
+    printf '\t内核: %s\n' "$(uname -r)"
+    printf '\t处理器架构: %s\n' "$(uname -m)"
+    printf '\t虚拟化: %s\n' "$virt"
+    if [ -n "$v4" ]; then printf '\tIPv4: %s%s%s  %s\n\t      %s\n' "$c_red" "$v4" "$c_rst" "$(ip_geo "$v4")" "$(fam_brief 4)"
+    else printf '\tIPv4: 无\n'; fi
+    if [ -n "$v6" ]; then printf '\tIPv6: %s%s%s  %s\n\t      %s\n' "$c_red" "$v6" "$c_rst" "$(ip_geo "$v6")" "$(fam_brief 6)"
+    else printf '\tIPv6: 无\n'; fi
+    printf '\t定时任务: %s' "$task"
+    if [ "$n" != "?" ] && [ "$n" -gt 0 ] 2>/dev/null; then
+        printf '    养护进程: %s 个运行中  内存占用: %s MB\n' "$n" "$mb"
+    else
+        printf '    养护进程: 空闲\n'
+    fi
+    printf '\n%s%s%s\n\n' "$c_cyn" "$hr" "$c_rst"
+
+    printf ' 1 .  查看状态 (gb -n)\n'
+    printf ' 2 .  立即体检 (gb -p)\n'
+    printf ' 3 .  立即养护一轮 (gb -r)\n'
+    printf ' 4 .  实时日志 (gb -l)\n'
+    if cron_paused; then printf ' 5 .  恢复定时任务 (gb -s)\n'; else printf ' 5 .  暂停定时任务 (gb -s)\n'; fi
+    printf ' 6 .  重新安装 / 更换城市 (gb -i)\n'
+    printf ' 7 .  更新 GeoBack 和上游代码 (gb -v)\n'
+    printf ' 8 .  卸载 (gb -u)\n'
+    printf ' 0 .  退出\n\n'
+
+    { true </dev/tty; } 2>/dev/null || exit 0
+    printf ' %s请选择:%s ' "$c_ylw" "$c_rst" >/dev/tty
+    read -r choice </dev/tty || exit 0
+    echo
+    case "$choice" in
+        1) cmd_status ;;
+        2) cmd_probe_now ;;
+        3) cmd_runnow ;;
+        4) cmd_logs ;;
+        5) cmd_toggle ;;
+        6) printf '  城市代码（如 TW-Taipei，直接回车 = 按 IP 位置自动选）: ' >/dev/tty
+           read -r REGION_OVERRIDE </dev/tty || true
+           cmd_install ;;
+        7) DO_UPDATE=1; cmd_install ;;
+        8) cmd_uninstall
+           info "要连程序和数据一起删除：gb -u --purge" ;;
+        0|"") exit 0 ;;
+        *) die "无效选项: $choice" ;;
+    esac
 }
 
 fmt_epoch() { [ -n "$1" ] && [ "$1" != 0 ] && date -u -d "@$1" '+%m-%d %H:%M UTC' 2>/dev/null || echo "还没有"; }
@@ -552,6 +759,14 @@ cmd_status() {
     local lines line f st lf ll last streak
     lines=$(crontab -l 2>/dev/null | grep -E "$OUR_CRON_RE")
     if [ -z "$lines" ]; then warn "没有 reanchor 定时任务"; fi
+    cron_paused && warn "定时任务已暂停（恢复：gb -s）"
+    local pn pmb
+    read -r pn pmb < <(proc_usage)
+    if [ "$pn" != "?" ] && [ "$pn" -gt 0 ] 2>/dev/null; then
+        info "养护进程：$pn 个运行中，内存占用 $pmb MB"
+    else
+        info "养护进程：空闲"
+    fi
     for f in 4 6; do
         line=$(grep -E "geoback\.sh tick $f |--ip-version $f( |$)" <<<"$lines" | head -n 1)
         [ -n "$line" ] || continue
@@ -592,6 +807,11 @@ cmd_uninstall() {
         confirm "确认删除 $INSTALL_DIR 和 $STATE_DIR ？" || die "已取消"
         case "$INSTALL_DIR" in /|/root|/home|/usr|/etc|"") die "拒绝删除危险路径: $INSTALL_DIR" ;; esac
         case "$STATE_DIR"   in /|/root|/home|/usr|/etc|"") die "拒绝删除危险路径: $STATE_DIR" ;; esac
+        local n
+        for n in geoback gb; do
+            [ -L "/usr/local/bin/$n" ] && readlink "/usr/local/bin/$n" | grep -q 'geoback' \
+                && rm -f "/usr/local/bin/$n" && ok "已删除 $n 命令"
+        done
         [ -f "$INSTALL_DIR/reanchor.py" ] && rm -rf "$INSTALL_DIR" && ok "已删除 $INSTALL_DIR"
         [ -d "$STATE_DIR" ] && rm -rf "$STATE_DIR" && ok "已删除 $STATE_DIR"
     else
@@ -601,11 +821,24 @@ cmd_uninstall() {
 
 main() {
     if [ "${1:-}" = tick ]; then shift; cmd_tick "$@"; fi   # cron 调用，不打印横幅
+    # 从已安装的副本（含 gb / geoback 软链）运行时，以副本所在目录为安装目录（兼容 --dir 自定义路径）
+    local self_dir
+    if [ -f "$0" ]; then
+        self_dir=$(dirname "$(readlink -f "$0")")
+        [ -f "$self_dir/reanchor.py" ] && INSTALL_DIR="$self_dir"
+    fi
+    # 不带参数：已安装 → 菜单；未安装 → 直接安装
+    if [ $# -eq 0 ] && is_installed; then CMD=menu; fi
     parse_args "$@"
-    banner
+    [ "$CMD" = menu ] || banner
     case "$CMD" in
+        menu)      cmd_menu ;;
         install)   cmd_install ;;
         status)    cmd_status ;;
+        probe)     cmd_probe_now ;;
+        runnow)    cmd_runnow ;;
+        logs)      cmd_logs ;;
+        toggle)    cmd_toggle ;;
         uninstall) cmd_uninstall ;;
     esac
 }
