@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
-#  GeoBack · IP 归位 —— Google「送中」拉回与保养（基于 ip-reanchor）
+#  GeoBack · IP 归位 —— Google「送中」拉回与保养
 #  GeoBack: https://github.com/Kyoma1013/GeoBack
-#  上游项目: https://github.com/alexliyu7352/google_ip
 #  交流群: https://t.me/Impart_Chat
 #
 #  一键安装:
@@ -16,7 +15,7 @@
 #    gb -l       实时查看日志（Ctrl+C 退出）
 #    gb -s       暂停 / 恢复定时任务
 #    gb -i       重新安装（重新体检、可换城市）
-#    gb -v       更新 GeoBack 和上游代码（保留数据）
+#    gb -v       更新 GeoBack（保留数据）
 #    gb -u       卸载（删除定时任务；加 --purge 连程序和数据一起删）
 #
 #  两种模式，每个协议族独立，完全按体检结果双向自动切换（不看天数）:
@@ -31,7 +30,7 @@
 #    --region CODE    手动指定城市代码（如 TW-Taipei），不给则按 IP 位置自动选
 #    --family 4|6|both 只处理指定协议族（默认本机有的 v4/v6 都处理）
 #    --dir PATH       安装目录，默认 /root/google_ip
-#    --update         重新下载最新的 GeoBack 和上游代码（保留数据）
+#    --update         更新 GeoBack（保留数据）
 #    -y, --yes        不询问，全部默认确认
 #    --purge          配合 uninstall：同时删除程序目录和 ~/.ip-reanchor 数据
 #
@@ -45,7 +44,6 @@ set -o pipefail
 
 VERSION="v1.0.0"
 VERSION_DATE="2026.11.29"
-NEWS="1. 全局快捷命令 gb，已安装时打开菜单; 2. 治疗/保养两种模式按体检结果双向自动切换，不看天数; 3. IPv4/IPv6 独立体检、独立养护; 4. 新增立即体检、立即养护、暂停/恢复、实时日志。"
 PAUSE_TAG="#GB_PAUSED# "
 
 REPO_TARBALL="https://github.com/alexliyu7352/google_ip/archive/refs/heads/main.tar.gz"
@@ -74,7 +72,8 @@ BIND4=""; BIND6=""
 VERDICT4=""; VERDICT6=""
 
 # ----------------------------------------------------------------------------- 输出
-c_red=$'\033[31m'; c_grn=$'\033[32m'; c_ylw=$'\033[33m'; c_cyn=$'\033[36m'; c_bld=$'\033[1m'; c_rst=$'\033[0m'
+c_red=$'\033[31m'; c_grn=$'\033[32m'; c_ylw=$'\033[33m'; c_cyn=$'\033[36m'; c_bld=$'\033[1m'; c_dim=$'\033[2m'; c_rst=$'\033[0m'
+c_bred=$'\033[91m'; c_bgrn=$'\033[92m'; c_bylw=$'\033[93m'; c_bmag=$'\033[95m'; c_bcyn=$'\033[96m'; c_ul=$'\033[4m'
 step() { printf '\n%s==> %s%s\n' "$c_bld$c_cyn" "$*" "$c_rst"; }
 info() { printf '  %s\n' "$*"; }
 ok()   { printf '  %s✔%s %s\n' "$c_grn" "$c_rst" "$*"; }
@@ -106,6 +105,7 @@ confirm() {
 usage() {
     if [ -f "$0" ]; then
         awk 'NR>1 && /^#/ {sub(/^# ?/, ""); print; next} NR>1 {exit}' "$0"
+        printf '\n版本 %s (%s)\n' "$VERSION" "$VERSION_DATE"
     else
         echo "用法见: https://github.com/Kyoma1013/GeoBack （或安装后运行 bash /root/google_ip/geoback.sh --help）"
     fi
@@ -407,7 +407,7 @@ write_cron() { # 参数: 协议族列表
     local cur fam lines=""
     cur=$(crontab -l 2>/dev/null | grep -Ev "$OUR_CRON_RE")
     if crontab -l 2>/dev/null | grep -Eq "$OUR_CRON_RE"; then
-        info "已移除旧的 reanchor 定时任务，换成新的"
+        info "已移除旧的定时任务，换成新的"
     fi
     for fam in "$@"; do lines+="$(cron_line "$fam")"$'\n'; done
     { [ -n "$cur" ] && printf '%s\n' "$cur"; printf '%s' "$lines"; } | crontab - || die "写入 crontab 失败"
@@ -463,7 +463,7 @@ cmd_install() {
     need_root
     step "1/7 系统依赖";         install_pkgs; ensure_cron_service
     step "2/7 安装 uv";          ensure_uv
-    step "3/7 下载项目";         fetch_code
+    step "3/7 下载程序";         fetch_code
     step "4/7 安装 Python 依赖"; uv_sync; patch_zh_traditional
     step "5/7 检测出口 IP 与位置"; detect_ips; detect_bind; resolve_regions
     step "6/7 体检（Google 跳转 / YouTube Premium / YouTube Music）"; probe_all
@@ -666,28 +666,51 @@ cmd_toggle() {
     fi
 }
 
-ip_geo() { # $1=ip → "国家  组织"
+ip_geo() { # $1=ip → "国家  运营商"（去掉 AS 号）
     local j c o
     j=$(curl -s --max-time 4 "https://ipinfo.io/$1/json" 2>/dev/null)
     c=$(sed -n 's/.*"country": *"\([^"]*\)".*/\1/p' <<<"$j" | head -n 1)
-    o=$(sed -n 's/.*"org": *"\([^"]*\)".*/\1/p' <<<"$j" | head -n 1)
+    o=$(sed -n 's/.*"org": *"\([^"]*\)".*/\1/p' <<<"$j" | head -n 1 | sed 's/^AS[0-9]* //')
     echo "${c:-?}  ${o}"
 }
 
+# 地区信息高亮：国家码绿色加粗，运营商暗色
+geo_hl() { local g c o; g=$(ip_geo "$1"); c=${g%%  *}; o=${g#*  }; printf '%s%s%s  %s%s%s' "$c_bld$c_bgrn" "$c" "$c_rst" "$c_dim" "$o" "$c_rst"; }
+# 终端显示宽度：ASCII 记 1，中文（UTF-8 三字节）记 2。只用于本脚本自己的中英文标签
+dwidth() {
+    local nb na
+    nb=$(printf '%s' "$1" | LC_ALL=C wc -c)
+    na=$(printf '%s' "$1" | LC_ALL=C tr -d '\000-\177' | LC_ALL=C wc -c)
+    echo $(( nb - na + na / 3 * 2 ))
+}
+# 按显示宽度右侧补空格，让中英文混排也能对齐
+pad() { local d; d=$(dwidth "$1"); printf '%s%*s' "$1" $(( $2 > d ? $2 - d : 0 )) ''; }
+
+# 体检结论上色：OK 绿、CN_LOCKED 红、其他黄、无记录暗色
+vcolor() {
+    case "$1" in
+        OK)        printf '%s%s%s' "$c_bgrn" "OK" "$c_rst" ;;
+        CN_LOCKED) printf '%s%s%s' "$c_bred" "CN_LOCKED" "$c_rst" ;;
+        NONE|"")   printf '%s%s%s' "$c_dim" "暂无" "$c_rst" ;;
+        *)         printf '%s%s%s' "$c_bylw" "$1" "$c_rst" ;;
+    esac
+}
+
 fam_brief() { # $1=fam
-    if ! crontab -l 2>/dev/null | grep -q "geoback\.sh tick $1 "; then echo "未养护"; return; fi
+    if ! crontab -l 2>/dev/null | grep -q "geoback\.sh tick $1 "; then echo "${c_dim}未养护${c_rst}"; return; fi
     local last streak
     read -r last streak < <(probe_tail "$1")
     if [ "$(get_mode "$1")" = treat ]; then
-        echo "${c_red}治疗中${c_rst}  最近体检: $last  连续 OK $streak/$RECOVER_OK"
+        echo "${c_bld}${c_red}● 治疗中${c_rst}  最近体检 $(vcolor "$last")  恢复进度 ${c_bylw}$streak/$RECOVER_OK${c_rst}"
     else
-        echo "${c_grn}保养中${c_rst}  最近体检: $last"
+        echo "${c_bld}${c_grn}● 保养中${c_rst}  最近体检 $(vcolor "$last")"
     fi
 }
 
 cmd_menu() {
-    local hr os virt v4 v6 n mb task choice
-    hr="======================================================================"
+    local hr sep os virt v4 v6 n mb task proc choice w toggle
+    hr="================================================================"
+    sep="----------------------------------------------------------------"
     os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")
     virt=$(systemd-detect-virt 2>/dev/null || echo unknown)
     v4=$(curl -4 -s --max-time 4 https://api.ip.sb/ip 2>/dev/null | tr -d '[:space:]')
@@ -695,44 +718,47 @@ cmd_menu() {
     v6=$(curl -6 -s --max-time 4 https://api.ip.sb/ip 2>/dev/null | tr -d '[:space:]')
     [[ "$v6" == *:* && "$v6" =~ ^[0-9a-fA-F:]+$ ]] || v6=""
     read -r n mb < <(proc_usage)
-    if cron_paused; then task="${c_ylw}已暂停${c_rst}"
-    elif cron_active; then task="${c_grn}运行中${c_rst}"
-    else task="${c_red}未安装${c_rst}"; fi
+    if cron_paused;   then task="${c_bld}${c_bylw}● 已暂停${c_rst}"; toggle="恢复定时任务"
+    elif cron_active; then task="${c_bld}${c_bgrn}● 运行中${c_rst}"; toggle="暂停定时任务"
+    else                   task="${c_bld}${c_bred}● 未安装${c_rst}"; toggle="暂停定时任务"; fi
+    if [ "$n" != "?" ] && [ "$n" -gt 0 ] 2>/dev/null; then proc="${c_bgrn}$n 个运行中${c_rst}  内存 ${c_bcyn}$mb MB${c_rst}"
+    else proc="${c_dim}空闲${c_rst}"; fi
+    # IP 列宽取两者较长的，让后面的地区信息对齐
+    w=${#v4}; [ ${#v6} -gt "$w" ] && w=${#v6}
 
-    printf '%s%s%s\n\n' "$c_cyn" "$hr" "$c_rst"
-    printf ' %sGeoBack · IP 归位%s —— Google「送中」拉回与保养\n' "$c_bld" "$c_rst"
-    printf ' 脚本版本: %s (%s)\n' "$VERSION" "$VERSION_DATE"
-    printf ' 功能新增: %s\n' "$NEWS"
-    printf ' 项目: https://github.com/Kyoma1013/GeoBack    交流群: %s\n' "$CHAT_URL"
-    printf ' 系统信息:\n'
-    printf '\t当前操作系统: %s\n' "$os"
-    printf '\t内核: %s\n' "$(uname -r)"
-    printf '\t处理器架构: %s\n' "$(uname -m)"
-    printf '\t虚拟化: %s\n' "$virt"
-    if [ -n "$v4" ]; then printf '\tIPv4: %s%s%s  %s\n\t      %s\n' "$c_red" "$v4" "$c_rst" "$(ip_geo "$v4")" "$(fam_brief 4)"
-    else printf '\tIPv4: 无\n'; fi
-    if [ -n "$v6" ]; then printf '\tIPv6: %s%s%s  %s\n\t      %s\n' "$c_red" "$v6" "$c_rst" "$(ip_geo "$v6")" "$(fam_brief 6)"
-    else printf '\tIPv6: 无\n'; fi
-    printf '\t定时任务: %s' "$task"
-    if [ "$n" != "?" ] && [ "$n" -gt 0 ] 2>/dev/null; then
-        printf '    养护进程: %s 个运行中  内存占用: %s MB\n' "$n" "$mb"
-    else
-        printf '    养护进程: 空闲\n'
-    fi
-    printf '\n%s%s%s\n\n' "$c_cyn" "$hr" "$c_rst"
+    printf '%s%s%s\n' "$c_cyn" "$hr" "$c_rst"
+    printf '  %sGeoBack · IP 归位%s   %s%s%s %s(%s)%s\n' "$c_bld$c_bcyn" "$c_rst" "$c_bgrn" "$VERSION" "$c_rst" "$c_dim" "$VERSION_DATE" "$c_rst"
+    printf '  Google「送中」拉回与保养\n'
+    printf '%s%s%s\n' "$c_cyn" "$hr" "$c_rst"
+    printf '  %s%s  %s  %s\n' "$(pad 系统 10)" "$os" "$(uname -m)" "$virt"
+    printf '  %s%s\n' "$(pad 内核 10)" "$(uname -r)"
+    echo
+    if [ -n "$v4" ]; then
+        printf '  %s%s%-*s%s  %s\n' "$(pad IPv4 10)" "$c_bmag" "$w" "$v4" "$c_rst" "$(geo_hl "$v4")"
+        printf '  %s%s\n' "$(pad '' 10)" "$(fam_brief 4)"
+    else printf '  %s%s无%s\n' "$(pad IPv4 10)" "$c_dim" "$c_rst"; fi
+    if [ -n "$v6" ]; then
+        printf '  %s%s%-*s%s  %s\n' "$(pad IPv6 10)" "$c_bmag" "$w" "$v6" "$c_rst" "$(geo_hl "$v6")"
+        printf '  %s%s\n' "$(pad '' 10)" "$(fam_brief 6)"
+    else printf '  %s%s无%s\n' "$(pad IPv6 10)" "$c_dim" "$c_rst"; fi
+    echo
+    printf '  %s%s    %s%s\n' "$(pad 定时任务 10)" "$task" "$(pad 养护进程 10)" "$proc"
+    printf '%s\n' "$sep"
 
-    printf ' 1 .  查看状态 (gb -n)\n'
-    printf ' 2 .  立即体检 (gb -p)\n'
-    printf ' 3 .  立即养护一轮 (gb -r)\n'
-    printf ' 4 .  实时日志 (gb -l)\n'
-    if cron_paused; then printf ' 5 .  恢复定时任务 (gb -s)\n'; else printf ' 5 .  暂停定时任务 (gb -s)\n'; fi
-    printf ' 6 .  重新安装 / 更换城市 (gb -i)\n'
-    printf ' 7 .  更新 GeoBack 和上游代码 (gb -v)\n'
-    printf ' 8 .  卸载 (gb -u)\n'
-    printf ' 0 .  退出\n\n'
-
+    # 两列菜单：左 1–4，右 5–8；标签按显示宽度补齐。编号黄色加粗，快捷命令青色高亮
+    menu_item() { printf '  %s%s.%s %s%s%s%s' "$c_bld$c_bylw" "$1" "$c_rst" "$(pad "$2" 18)" "$c_bcyn" "$3" "$c_rst"; }
+    menu_row()  { menu_item "$1" "$2" "$3"; printf '    '; menu_item "$4" "$5" "$6"; echo; }
+    menu_row 1 "查看状态"       "gb -n"   5 "$toggle"          "gb -s"
+    menu_row 2 "立即体检"       "gb -p"   6 "重新安装/换城市"  "gb -i"
+    menu_row 3 "立即养护一轮"   "gb -r"   7 "更新 GeoBack"     "gb -v"
+    menu_row 4 "实时日志"       "gb -l"   8 "卸载"             "gb -u"
+    printf '  %s0.%s 退出\n' "$c_bld$c_bylw" "$c_rst"
+    printf '%s\n' "$sep"
+    printf '  %s项目%s %sgithub.com/Kyoma1013/GeoBack%s    %s交流群%s %s%s%s\n' \
+        "$c_dim" "$c_rst" "$c_ul$c_bcyn" "$c_rst" "$c_dim" "$c_rst" "$c_ul$c_bcyn" "${CHAT_URL#https://}" "$c_rst"
+    printf '%s%s%s\n' "$c_cyn" "$hr" "$c_rst"
     { true </dev/tty; } 2>/dev/null || exit 0
-    printf ' %s请选择:%s ' "$c_ylw" "$c_rst" >/dev/tty
+    printf '  %s请选择%s %s[0-8]%s: ' "$c_bld" "$c_rst" "$c_bylw" "$c_rst" >/dev/tty
     read -r choice </dev/tty || exit 0
     echo
     case "$choice" in
@@ -758,7 +784,7 @@ cmd_status() {
     step "定时任务与模式"
     local lines line f st lf ll last streak
     lines=$(crontab -l 2>/dev/null | grep -E "$OUR_CRON_RE")
-    if [ -z "$lines" ]; then warn "没有 reanchor 定时任务"; fi
+    if [ -z "$lines" ]; then warn "没有 GeoBack 定时任务"; fi
     cron_paused && warn "定时任务已暂停（恢复：gb -s）"
     local pn pmb
     read -r pn pmb < <(proc_usage)
@@ -801,7 +827,7 @@ cmd_status() {
 cmd_uninstall() {
     need_root
     step "删除定时任务"
-    if remove_cron_lines; then ok "已删除 reanchor 定时任务"; else info "没有找到 reanchor 定时任务"; fi
+    if remove_cron_lines; then ok "已删除 GeoBack 定时任务"; else info "没有找到 GeoBack 定时任务"; fi
     if [ "$PURGE" = 1 ]; then
         step "删除程序和数据"
         confirm "确认删除 $INSTALL_DIR 和 $STATE_DIR ？" || die "已取消"
