@@ -707,8 +707,30 @@ fam_brief() { # $1=fam
     fi
 }
 
+# 清屏，开新一页（只在终端里清，重定向到文件时不清）
+cls() { [ -t 1 ] || return 0; clear 2>/dev/null || printf '\033[H\033[2J'; }
+
+# 子页面标题
+page() {
+    cls
+    printf '%s================================================================%s\n' "$c_cyn" "$c_rst"
+    printf '  %sGeoBack · IP 归位%s  ›  %s%s%s\n' "$c_bld$c_bcyn" "$c_rst" "$c_bld" "$1" "$c_rst"
+    printf '%s================================================================%s\n' "$c_cyn" "$c_rst"
+}
+
+# 子页面结束：回车返回主菜单，输入 0 退出
+back_to_menu() {
+    local a
+    { true </dev/tty; } 2>/dev/null || exit 0
+    printf '\n  %s按回车返回主菜单，输入 0 退出:%s ' "$c_dim" "$c_rst" >/dev/tty
+    read -r a </dev/tty || exit 0
+    [ "$a" = 0 ] && exit 0
+    cmd_menu
+}
+
 cmd_menu() {
-    local hr sep os virt v4 v6 n mb task proc choice w toggle
+    local hr sep os virt v4 v6 n mb task proc choice w toggle g4 g6 b4 b6
+    [ -t 1 ] && printf '  %s正在获取系统信息...%s\r' "$c_dim" "$c_rst"
     hr="================================================================"
     sep="----------------------------------------------------------------"
     os=$(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME:-unknown}")
@@ -725,7 +747,11 @@ cmd_menu() {
     else proc="${c_dim}空闲${c_rst}"; fi
     # IP 列宽取两者较长的，让后面的地区信息对齐
     w=${#v4}; [ ${#v6} -gt "$w" ] && w=${#v6}
+    # 需要联网的地区信息先查好，清屏后一次画完，不会出现画到一半卡住
+    [ -n "$v4" ] && { g4=$(geo_hl "$v4"); b4=$(fam_brief 4); }
+    [ -n "$v6" ] && { g6=$(geo_hl "$v6"); b6=$(fam_brief 6); }
 
+    cls
     printf '%s%s%s\n' "$c_cyn" "$hr" "$c_rst"
     printf '  %sGeoBack · IP 归位%s   %s%s%s %s(%s)%s\n' "$c_bld$c_bcyn" "$c_rst" "$c_bgrn" "$VERSION" "$c_rst" "$c_dim" "$VERSION_DATE" "$c_rst"
     printf '  Google「送中」拉回与保养\n'
@@ -734,12 +760,12 @@ cmd_menu() {
     printf '  %s%s\n' "$(pad 内核 10)" "$(uname -r)"
     echo
     if [ -n "$v4" ]; then
-        printf '  %s%s%-*s%s  %s\n' "$(pad IPv4 10)" "$c_bmag" "$w" "$v4" "$c_rst" "$(geo_hl "$v4")"
-        printf '  %s%s\n' "$(pad '' 10)" "$(fam_brief 4)"
+        printf '  %s%s%-*s%s  %s\n' "$(pad IPv4 10)" "$c_bmag" "$w" "$v4" "$c_rst" "$g4"
+        printf '  %s%s\n' "$(pad '' 10)" "$b4"
     else printf '  %s%s无%s\n' "$(pad IPv4 10)" "$c_dim" "$c_rst"; fi
     if [ -n "$v6" ]; then
-        printf '  %s%s%-*s%s  %s\n' "$(pad IPv6 10)" "$c_bmag" "$w" "$v6" "$c_rst" "$(geo_hl "$v6")"
-        printf '  %s%s\n' "$(pad '' 10)" "$(fam_brief 6)"
+        printf '  %s%s%-*s%s  %s\n' "$(pad IPv6 10)" "$c_bmag" "$w" "$v6" "$c_rst" "$g6"
+        printf '  %s%s\n' "$(pad '' 10)" "$b6"
     else printf '  %s%s无%s\n' "$(pad IPv6 10)" "$c_dim" "$c_rst"; fi
     echo
     printf '  %s%s    %s%s\n' "$(pad 定时任务 10)" "$task" "$(pad 养护进程 10)" "$proc"
@@ -760,21 +786,21 @@ cmd_menu() {
     { true </dev/tty; } 2>/dev/null || exit 0
     printf '  %s请选择%s %s[0-8]%s: ' "$c_bld" "$c_rst" "$c_bylw" "$c_rst" >/dev/tty
     read -r choice </dev/tty || exit 0
-    echo
     case "$choice" in
-        1) cmd_status ;;
-        2) cmd_probe_now ;;
-        3) cmd_runnow ;;
-        4) cmd_logs ;;
-        5) cmd_toggle ;;
-        6) printf '  城市代码（如 TW-Taipei，直接回车 = 按 IP 位置自动选）: ' >/dev/tty
+        1) page "查看状态";        cmd_status;    back_to_menu ;;
+        2) page "立即体检";        cmd_probe_now; back_to_menu ;;
+        3) page "立即养护一轮";    cmd_runnow;    back_to_menu ;;
+        4) page "实时日志";        cmd_logs ;;
+        5) page "$toggle";         cmd_toggle;    back_to_menu ;;
+        6) page "重新安装 / 换城市"
+           printf '  城市代码（如 TW-Taipei，直接回车 = 按 IP 位置自动选）: ' >/dev/tty
            read -r REGION_OVERRIDE </dev/tty || true
            cmd_install ;;
-        7) DO_UPDATE=1; cmd_install ;;
-        8) cmd_uninstall
+        7) page "更新 GeoBack";    DO_UPDATE=1; cmd_install ;;
+        8) page "卸载";            cmd_uninstall
            info "要连程序和数据一起删除：gb -u --purge" ;;
         0|"") exit 0 ;;
-        *) die "无效选项: $choice" ;;
+        *) cmd_menu ;;
     esac
 }
 
