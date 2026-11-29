@@ -15,7 +15,7 @@
 #    gb -l       实时查看日志（Ctrl+C 退出）
 #    gb -s       暂停 / 恢复定时任务
 #    gb -i       重新安装（重新体检、可换城市）
-#    gb -v       更新 GeoBack（保留数据）
+#    gb -v       更新 GeoBack（只更新代码，不重新体检，不动定时任务和模式）
 #    gb -u       卸载（删除定时任务；加 --purge 连程序和数据一起删）
 #
 #  两种模式，每个协议族独立，完全按体检结果双向自动切换（不看天数）:
@@ -42,7 +42,7 @@
 
 set -o pipefail
 
-VERSION="v1.0.0"
+VERSION="v1.0.2"
 VERSION_DATE="2026.11.29"
 PAUSE_TAG="#GB_PAUSED# "
 
@@ -124,7 +124,7 @@ parse_args() {
             -l|log|logs) CMD=logs ;;
             -s|pause)   CMD=toggle ;;
             -u)         CMD=uninstall ;;
-            -v|update)  CMD=install; DO_UPDATE=1 ;;
+            -v|update)  CMD=update; DO_UPDATE=1 ;;
             --region)   REGION_OVERRIDE="${2:-}"; shift ;;
             --region=*) REGION_OVERRIDE="${1#*=}" ;;
             --family)   FAMILY_OVERRIDE="${2:-}"; shift ;;
@@ -780,8 +780,9 @@ cmd_menu() {
     menu_row 4 "实时日志"       "gb -l"   8 "卸载"             "gb -u"
     printf '  %s0.%s 退出\n' "$c_bld$c_bylw" "$c_rst"
     printf '%s\n' "$sep"
+    # 链接只上色、不加下划线：下划线的控制字符会干扰部分终端识别链接
     printf '  %s项目%s %sgithub.com/Kyoma1013/GeoBack%s    %s交流群%s %s%s%s\n' \
-        "$c_dim" "$c_rst" "$c_ul$c_bcyn" "$c_rst" "$c_dim" "$c_rst" "$c_ul$c_bcyn" "${CHAT_URL#https://}" "$c_rst"
+        "$c_dim" "$c_rst" "$c_bcyn" "$c_rst" "$c_dim" "$c_rst" "$c_bcyn" "${CHAT_URL#https://}" "$c_rst"
     printf '%s%s%s\n' "$c_cyn" "$hr" "$c_rst"
     { true </dev/tty; } 2>/dev/null || exit 0
     printf '  %s请选择%s %s[0-8]%s: ' "$c_bld" "$c_rst" "$c_bylw" "$c_rst" >/dev/tty
@@ -796,7 +797,7 @@ cmd_menu() {
            printf '  城市代码（如 TW-Taipei，直接回车 = 按 IP 位置自动选）: ' >/dev/tty
            read -r REGION_OVERRIDE </dev/tty || true
            cmd_install ;;
-        7) page "更新 GeoBack";    DO_UPDATE=1; cmd_install ;;
+        7) page "更新 GeoBack";    DO_UPDATE=1; cmd_update ;;
         8) page "卸载";            cmd_uninstall
            info "要连程序和数据一起删除：gb -u --purge" ;;
         0|"") exit 0 ;;
@@ -850,6 +851,32 @@ cmd_status() {
     tail -n 12 "$STATE_DIR/reanchor.log" 2>/dev/null | sed 's/^/  /' || info "（无日志）"
 }
 
+# 只更新代码：GeoBack 自身 + 程序本体 + 依赖。不重新体检，不动定时任务、模式和保养计时
+cmd_update() {
+    need_root
+    if ! is_installed; then
+        warn "还没安装，改为执行完整安装"
+        cmd_install; return
+    fi
+    local old new
+    old=$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$INSTALL_DIR/geoback.sh" | head -n 1)
+    step "1/3 更新 GeoBack"
+    install_self
+    new=$(sed -n 's/^VERSION="\(.*\)"/\1/p' "$INSTALL_DIR/geoback.sh" | head -n 1)
+    ok "GeoBack ${old:-?} → ${new:-?}"
+    step "2/3 更新程序"
+    ensure_uv; fetch_code; uv_sync; patch_zh_traditional
+    step "3/3 检查定时任务"
+    if crontab -l 2>/dev/null | grep -q 'geoback\.sh tick'; then
+        ok "定时任务、模式和体检历史保持不变"
+        cron_paused && warn "定时任务当前是暂停状态（恢复：gb -s）"
+    else
+        warn "没有找到 GeoBack 定时任务，运行 gb -i 重新安装"
+    fi
+    step "完成"
+    info "打开菜单：gb"
+}
+
 cmd_uninstall() {
     need_root
     step "删除定时任务"
@@ -879,6 +906,22 @@ main() {
         self_dir=$(dirname "$(readlink -f "$0")")
         [ -f "$self_dir/reanchor.py" ] && INSTALL_DIR="$self_dir"
     fi
+    # 已安装但还没有 gb / geoback 命令（例如用旧版装的），顺手补上；已存在的同名命令不动
+    if is_installed && [ "$(id -u)" = 0 ]; then
+        local n
+        # 通过 bash <(curl ...) 运行、且本机装的副本版本号不同：把副本同步成当前版本，
+        # 否则 gb 打开的还是旧版（旧版可能连菜单都没有）
+        if ! [ -f "$0" ] && ! grep -q "^VERSION=\"$VERSION\"" "$INSTALL_DIR/geoback.sh" 2>/dev/null; then
+            curl -fsSL "$SELF_URL" -o "$INSTALL_DIR/geoback.sh.tmp" 2>/dev/null \
+                && [ -s "$INSTALL_DIR/geoback.sh.tmp" ] \
+                && mv -f "$INSTALL_DIR/geoback.sh.tmp" "$INSTALL_DIR/geoback.sh" \
+                && chmod +x "$INSTALL_DIR/geoback.sh"
+            rm -f "$INSTALL_DIR/geoback.sh.tmp"
+        fi
+        for n in gb geoback; do
+            [ -e "/usr/local/bin/$n" ] || ln -s "$INSTALL_DIR/geoback.sh" "/usr/local/bin/$n" 2>/dev/null
+        done
+    fi
     # 不带参数：已安装 → 菜单；未安装 → 直接安装
     if [ $# -eq 0 ] && is_installed; then CMD=menu; fi
     parse_args "$@"
@@ -886,6 +929,7 @@ main() {
     case "$CMD" in
         menu)      cmd_menu ;;
         install)   cmd_install ;;
+        update)    cmd_update ;;
         status)    cmd_status ;;
         probe)     cmd_probe_now ;;
         runnow)    cmd_runnow ;;
